@@ -47,13 +47,32 @@ def main():
     source_hash = hashlib.sha256(raw).hexdigest()
     out_dir = Path(os.environ.get("MAKEFUN_OUTPUT_DIR", "/output") or "/output")
     out_dir.mkdir(parents=True, exist_ok=True)
+    # The grader reads our outputs as a different user, so the output
+    # directory must be readable and enterable by any user (0755).
+    # Guarded: a chmod failure must not break the write path.
+    try:
+        os.chmod(out_dir, 0o755)
+    except OSError:
+        pass
     target = out_dir / "entry.txt"
     # Atomic write: a crash mid-write must never leave a partial entry.
     fd, tmp_name = tempfile.mkstemp(dir=out_dir, prefix=".entry-", suffix=".tmp")
     try:
         with os.fdopen(fd, "wb") as handle:
             handle.write(raw)
+        # mkstemp creates the temp file mode 0600 and os.replace keeps
+        # that mode, which made entry.txt unreadable to the grader.
+        # Set 0644 on the temp file before the rename, and again on the
+        # target after it, so the delivered file is world-readable.
+        try:
+            os.chmod(tmp_name, 0o644)
+        except OSError:
+            pass
         os.replace(tmp_name, target)
+        try:
+            os.chmod(target, 0o644)
+        except OSError:
+            pass
     except OSError as exc:
         try:
             os.unlink(tmp_name)
@@ -66,7 +85,14 @@ def main():
     written_hash = hashlib.sha256(written).hexdigest()
     if written_hash != source_hash:
         fail("verification failed: sha256 mismatch after write")
-    print(f"wrote {target} ({len(line)} characters, sha256 {source_hash[:16]}...)")
+    # Report the delivered permissions too: the grader reads entry.txt
+    # as a different user, so 0644 / 0755 is part of the contract.
+    target_mode = oct(os.stat(target).st_mode & 0o777)
+    dir_mode = oct(os.stat(out_dir).st_mode & 0o777)
+    print(
+        f"wrote {target} ({len(line)} characters, sha256 {source_hash[:16]}..., "
+        f"mode {target_mode}, dir mode {dir_mode})"
+    )
     return 0
 
 
